@@ -17,44 +17,56 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build binutils-aarch64-linux-gnu curl unzip
+          sudo apt-get install -y --no-install-recommends cmake ninja-build binutils-aarch64-linux-gnu curl unzip git
 
-      - name: Install Android NDK r27c
+      - name: Install Android NDK r27c and build-tools (aidl)
         run: |
           curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
           unzip -q /tmp/ndk.zip -d /tmp/ndk
           echo "ANDROID_NDK_HOME=/tmp/ndk/android-ndk-r27c" >> "$GITHUB_ENV"
+          curl -sSL -o /tmp/bt.zip https://dl.google.com/android/repository/build-tools_r35_linux.zip
+          unzip -q /tmp/bt.zip -d /tmp/bt
+          echo "AIDL_BIN=$(find /tmp/bt -name aidl -type f | head -n 1)" >> "$GITHUB_ENV"
 
-      - name: Record source provenance
+      - name: Fetch pure AOSP biometric AIDL definitions (V4)
+        run: |
+          git clone --depth=1 --branch android-15.0.0_r1 --filter=blob:none --sparse \
+            https://android.googlesource.com/platform/hardware/interfaces /tmp/hw_if
+          git -C /tmp/hw_if sparse-checkout set biometrics/face/aidl biometrics/common/aidl keymaster/aidl
+          HW_SHA="$(git -C /tmp/hw_if rev-parse HEAD)"
+          echo "HW_IF_SHA=$HW_SHA" >> "$GITHUB_ENV"
+          find /tmp/hw_if/biometrics/face/aidl/aidl_api/android.hardware.biometrics.face/4 -name '*.aidl' | sort | head -n 30
+
+      - name: Compile EngineAdapter (ARMv8.0 strict, no LSE)
+        run: |
+          CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
+          mkdir -p build
+          "$CXX" -std=c++20 -O2 -fPIC -Wall -Wextra \
+            -march=armv8-a -mno-outline-atomics \
+            -c hal/EngineAdapter.cpp -o build/EngineAdapter.o
+          ./scripts/check_elf.sh build/EngineAdapter.o
+
+      - name: Record source provenance and SHA256SUMS
         run: |
           {
             echo "repo=$GITHUB_REPOSITORY"
             echo "commit=$GITHUB_SHA"
+            echo "aosp_hardware_interfaces_branch=android-15.0.0_r1"
+            echo "aosp_hardware_interfaces_commit=$HW_IF_SHA"
+            echo "ndk=r27c"
+            echo "arch=arm64-v8a (-march=armv8-a -mno-outline-atomics, no LSE)"
             echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "arch=arm64-v8a (-march=armv8-a, no LSE)"
           } > provenance.txt
-
-      - name: Build bridge (placeholder gate until AIDL stubs wired)
-        run: |
-          echo "Scaffold verified. Wire AOSP IFace V4 AIDL stubs before enabling binary build."
-          # cmake -B build -G Ninja \
-          #   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-          #   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34 \
-          #   -DCMAKE_CXX_FLAGS="-march=armv8-a -mno-outline-atomics"
-          # cmake --build build
-          # ./scripts/check_elf.sh build/android.hardware.biometrics.face-service.sense
-
-      - name: Generate SHA256SUMS
-        run: |
-          sha256sum provenance.txt hal/* permissions/* scripts/* > SHA256SUMS.txt
+          sha256sum provenance.txt build/EngineAdapter.o hal/* permissions/* scripts/* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nos-faceunlock-scaffold
+          name: nos-faceunlock-build
           path: |
             provenance.txt
             SHA256SUMS.txt
+            build/
             hal/
             permissions/
