@@ -10,6 +10,7 @@
 #include <aidl/android/hardware/biometrics/face/ISessionCallback.h>
 #include <aidl/android/hardware/biometrics/face/SensorProps.h>
 #include <aidl/android/hardware/biometrics/common/CommonProps.h>
+#include <aidl/android/hardware/biometrics/common/BnCancellationSignal.h>
 #include <aidl/android/hardware/biometrics/common/ICancellationSignal.h>
 #include <aidl/android/hardware/biometrics/common/SensorStrength.h>
 #include <memory>
