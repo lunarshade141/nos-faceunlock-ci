@@ -107,13 +107,12 @@ jobs:
             -lbinder_ndk -lcamera2ndk -lmediandk -llog -ldl -pie \
             -o "$OUT"
           test -x "$OUT"
-          ls -lh "$OUT"
-          aarch64-linux-gnu-strip --strip-unneeded "$OUT"
-          ls -lh "$OUT"
           if aarch64-linux-gnu-readelf -d "$OUT" | grep -q 'libc++_shared.so'; then
             echo "FAIL: unexpected libc++_shared.so dependency"; exit 1
           fi
           ./scripts/check_elf.sh "$OUT"
+          aarch64-linux-gnu-strip --strip-unneeded "$OUT"
+          ls -lh "$OUT"
 
       - name: Download official OpenCV Zoo models (YuNet MIT + SFace Apache 2.0)
         run: |
