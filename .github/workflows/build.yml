@@ -40,11 +40,11 @@ jobs:
           HW_SHA="$(git -C /tmp/hw_if rev-parse HEAD)"
           echo "HW_IF_SHA=$HW_SHA" >> "$GITHUB_ENV"
 
-      - name: Generate NDK C++ AIDL stubs (V4)
+      - name: Generate NDK C++ AIDL stubs (V3 — pure AOSP, accepted by NOS5 matrix 3-5)
         run: |
           mkdir -p gen/include gen/src
-          I1=/tmp/hw_if/biometrics/face/aidl/aidl_api/android.hardware.biometrics.face/4
-          I2=/tmp/hw_if/biometrics/common/aidl/aidl_api/android.hardware.biometrics.common/4
+          I1=/tmp/hw_if/biometrics/face/aidl/aidl_api/android.hardware.biometrics.face/3
+          I2=/tmp/hw_if/biometrics/common/aidl/aidl_api/android.hardware.biometrics.common/3
           I3=/tmp/hw_if/common/aidl/aidl_api/android.hardware.common/2
           I4=/tmp/hw_if/keymaster/aidl/aidl_api/android.hardware.keymaster/4
           "$AIDL_BIN" --lang=ndk --structured --stability=vintf --min_sdk_version=34 \
