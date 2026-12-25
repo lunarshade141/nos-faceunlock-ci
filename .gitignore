@@ -1,0 +1,12 @@
+# Never commit keys, tokens, logs, ROM files, or proprietary blobs
+*.jks
+*.keystore
+*.pk8
+*.pem
+*.log
+*.img
+*.apk
+*.so
+local_libs/
+artifacts/
+build/

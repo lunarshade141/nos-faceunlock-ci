@@ -1,0 +1,60 @@
+name: Build ARMv8.0 AIDL IFace Bridge
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-hal:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build binutils-aarch64-linux-gnu curl unzip
+
+      - name: Install Android NDK r27c
+        run: |
+          curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d /tmp/ndk
+          echo "ANDROID_NDK_HOME=/tmp/ndk/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Record source provenance
+        run: |
+          {
+            echo "repo=$GITHUB_REPOSITORY"
+            echo "commit=$GITHUB_SHA"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "arch=arm64-v8a (-march=armv8-a, no LSE)"
+          } > provenance.txt
+
+      - name: Build bridge (placeholder gate until AIDL stubs wired)
+        run: |
+          echo "Scaffold verified. Wire AOSP IFace V4 AIDL stubs before enabling binary build."
+          # cmake -B build -G Ninja \
+          #   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+          #   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34 \
+          #   -DCMAKE_CXX_FLAGS="-march=armv8-a -mno-outline-atomics"
+          # cmake --build build
+          # ./scripts/check_elf.sh build/android.hardware.biometrics.face-service.sense
+
+      - name: Generate SHA256SUMS
+        run: |
+          sha256sum provenance.txt hal/* permissions/* scripts/* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nos-faceunlock-scaffold
+          path: |
+            provenance.txt
+            SHA256SUMS.txt
+            hal/
+            permissions/
