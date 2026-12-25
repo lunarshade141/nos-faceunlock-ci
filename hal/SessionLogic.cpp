@@ -20,25 +20,21 @@ SessionLogic::CallResult SessionLogic::generateChallenge(int64_t& out_challenge)
 SessionLogic::CallResult SessionLogic::enroll(int32_t user_id) {
     canceled_.store(false);
     std::lock_guard<std::mutex> lock(mu_);
-    if (canceled_.load()) {
-        return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
-    }
-    if (!engine_.loadOnDemand(kDefaultEngineLib)) {
-        return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, "face engine library not installed"};
+    if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
+    if (!engine_.loadOnDemand()) {
+        return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, "face models not installed"};
     }
     auto start = std::chrono::steady_clock::now();
-    EngineResult r = engine_.enroll(user_id);
+    EngineResult r = engine_.enroll(user_id, &canceled_);
     engine_.unload();
-    if (canceled_.load()) {
-        return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
-    }
+    if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
     if (std::chrono::steady_clock::now() - start > kAuthTimeout) {
         return {Outcome::ERROR_TIMEOUT, -1, 0, "enroll timeout"};
     }
     if (!r.ok || r.enrollment_id < 0) {
         return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, r.error};
     }
-    enrollments_.push_back(r.enrollment_id);
+    enrollments_ = engine_.enumerate(user_id);
     return {Outcome::OK, r.enrollment_id, 0, {}};
 }
 
@@ -53,25 +49,21 @@ SessionLogic::CallResult SessionLogic::authenticate(int32_t user_id) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(lockout_until_ - now).count();
         return {Outcome::ERROR_LOCKOUT_TEMP, -1, static_cast<int32_t>(ms), "temporary lockout"};
     }
-    if (canceled_.load()) {
-        return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
-    }
-    if (!engine_.loadOnDemand(kDefaultEngineLib)) {
-        return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, "face engine library not installed"};
+    if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
+    if (!engine_.loadOnDemand()) {
+        return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, "face models not installed"};
     }
     auto start = std::chrono::steady_clock::now();
-    EngineResult r = engine_.authenticate(user_id);
+    EngineResult r = engine_.authenticate(user_id, &canceled_);
     engine_.unload();
-    if (canceled_.load()) {
-        return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
-    }
+    if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
     if (std::chrono::steady_clock::now() - start > kAuthTimeout) {
         return {Outcome::ERROR_TIMEOUT, -1, 0, "auth timeout"};
     }
     if (!r.ok) {
         return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, r.error};
     }
-    // Authentication succeeds ONLY on a real engine match.
+    // Authentication succeeds ONLY on a real SFace cosine match >= 0.363.
     if (r.matched && r.enrollment_id >= 0) {
         failed_attempts_ = 0;
         lockout_until_ = {};
@@ -87,20 +79,20 @@ SessionLogic::CallResult SessionLogic::authenticate(int32_t user_id) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(kTempLockoutDuration).count();
         return {Outcome::ERROR_LOCKOUT_TEMP, -1, static_cast<int32_t>(ms), "temporary lockout"};
     }
-    return {Outcome::FAILED_NO_MATCH, -1, 0, "no match"};
+    return {Outcome::FAILED_NO_MATCH, -1, 0, r.error};
 }
 
-std::vector<int32_t> SessionLogic::enumerateEnrollments(int32_t /*user_id*/) {
+std::vector<int32_t> SessionLogic::enumerateEnrollments(int32_t user_id) {
     std::lock_guard<std::mutex> lock(mu_);
-    return enrollments_;
+    return engine_.enumerate(user_id);
 }
 
 void SessionLogic::removeEnrollments(int32_t user_id, const std::vector<int32_t>& ids) {
     std::lock_guard<std::mutex> lock(mu_);
     for (int32_t id : ids) {
         engine_.remove(user_id, id);
-        enrollments_.erase(std::remove(enrollments_.begin(), enrollments_.end(), id), enrollments_.end());
     }
+    enrollments_ = engine_.enumerate(user_id);
 }
 
 void SessionLogic::resetLockout() {

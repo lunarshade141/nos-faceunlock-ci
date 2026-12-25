@@ -17,7 +17,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu curl unzip git
+          sudo apt-get install -y --no-install-recommends cmake ninja-build binutils-aarch64-linux-gnu curl unzip git
 
       - name: Install Android NDK r27c and build-tools (aidl)
         run: |
@@ -28,6 +28,37 @@ jobs:
           unzip -q /tmp/bt.zip -d /tmp/bt
           echo "AIDL_BIN=$(find /tmp/bt -name aidl -type f | head -n 1)" >> "$GITHUB_ENV"
 
+      - name: Cache static OpenCV 4.10.0 (ARMv8.0)
+        id: cache-opencv
+        uses: actions/cache@v4
+        with:
+          path: /tmp/opencv-install
+          key: opencv-4.10.0-arm64-v8a-no-lse-v1
+
+      - name: Build minimal static OpenCV 4.10.0 (core, imgproc, dnn, objdetect)
+        if: steps.cache-opencv.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 --branch 4.10.0 https://github.com/opencv/opencv.git /tmp/opencv-src
+          cmake -S /tmp/opencv-src -B /tmp/opencv-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-34 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/tmp/opencv-install \
+            -DCMAKE_CXX_FLAGS="-march=armv8-a -mno-outline-atomics" \
+            -DCMAKE_C_FLAGS="-march=armv8-a -mno-outline-atomics" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_LIST=core,imgproc,dnn,objdetect \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF \
+            -DBUILD_JAVA=OFF -DBUILD_opencv_java=OFF -DBUILD_ANDROID_PROJECTS=OFF \
+            -DBUILD_ZLIB=ON -DBUILD_PROTOBUF=ON -DWITH_PROTOBUF=ON \
+            -DWITH_OPENCL=OFF -DWITH_VULKAN=OFF -DWITH_TBB=OFF -DWITH_OPENMP=OFF \
+            -DWITH_ITT=OFF -DWITH_EIGEN=OFF -DWITH_CAROTENE=OFF -DWITH_KLEIDICV=OFF \
+            -DENABLE_NEON=ON -DCV_ENABLE_INTRINSICS=ON
+          cmake --build /tmp/opencv-build --parallel
+          cmake --install /tmp/opencv-build
+
       - name: Fetch pure AOSP biometric AIDL definitions (V3)
         run: |
           git clone --depth=1 --branch android-15.0.0_r1 --filter=blob:none --sparse \
@@ -37,10 +68,9 @@ jobs:
             biometrics/common/aidl \
             common/aidl \
             keymaster/aidl
-          HW_SHA="$(git -C /tmp/hw_if rev-parse HEAD)"
-          echo "HW_IF_SHA=$HW_SHA" >> "$GITHUB_ENV"
+          echo "HW_IF_SHA=$(git -C /tmp/hw_if rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Generate NDK C++ AIDL stubs (V3 — pure AOSP, accepted by NOS5 matrix 3-5)
+      - name: Generate NDK C++ AIDL stubs (V3)
         run: |
           mkdir -p gen/include gen/src
           I1=/tmp/hw_if/biometrics/face/aidl/aidl_api/android.hardware.biometrics.face/3
@@ -51,19 +81,29 @@ jobs:
             -I "$I1" -I "$I2" -I "$I3" -I "$I4" \
             -h gen/include -o gen/src \
             $(find "$I1" "$I2" "$I3" "$I4" -name '*.aidl' | sort)
-          echo "Generated $(find gen/src -name '*.cpp' | wc -l) AIDL C++ sources"
 
       - name: Compile and link android.hardware.biometrics.face-service.sense (ARMv8.0, no LSE)
         run: |
           CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
           mkdir -p build
           OUT=build/android.hardware.biometrics.face-service.sense
+          OCV_INC=/tmp/opencv-install/sdk/native/jni/include
+          OCV_LIB=/tmp/opencv-install/sdk/native/staticlibs/arm64-v8a
+          OCV_3P=/tmp/opencv-install/sdk/native/3rdparty/libs/arm64-v8a
           "$CXX" -std=c++20 -O2 -Wall -Wextra \
             -march=armv8-a -mno-outline-atomics -static-libstdc++ \
-            -I hal -I gen/include \
+            -I hal -I gen/include -I "$OCV_INC" \
             hal/main.cpp hal/SessionLogic.cpp hal/EngineAdapter.cpp \
             hal/CameraCapture.cpp hal/TemplateStore.cpp \
             $(find gen/src -name '*.cpp' | sort) \
+            -Wl,--start-group \
+            "$OCV_LIB"/libopencv_objdetect.a \
+            "$OCV_LIB"/libopencv_dnn.a \
+            "$OCV_LIB"/libopencv_imgproc.a \
+            "$OCV_LIB"/libopencv_core.a \
+            "$OCV_3P"/liblibprotobuf.a \
+            "$OCV_3P"/libzlib.a \
+            -Wl,--end-group \
             -lbinder_ndk -lcamera2ndk -lmediandk -llog -ldl -pie \
             -o "$OUT"
           test -x "$OUT"
@@ -72,6 +112,15 @@ jobs:
           fi
           ./scripts/check_elf.sh "$OUT"
 
+      - name: Download official OpenCV Zoo models (YuNet MIT + SFace Apache 2.0)
+        run: |
+          mkdir -p models
+          curl -sSL -o models/face_detection_yunet_2023mar.onnx \
+            "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+          curl -sSL -o models/face_recognition_sface_2021dec.onnx \
+            "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
+          ls -lh models/
+
       - name: Record source provenance and SHA256SUMS
         run: |
           {
@@ -79,11 +128,13 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "aosp_hardware_interfaces_branch=android-15.0.0_r1"
             echo "aosp_hardware_interfaces_commit=$HW_IF_SHA"
+            echo "opencv=4.10.0 (static core,imgproc,dnn,objdetect)"
+            echo "models=opencv_zoo YuNet (MIT) + SFace (Apache 2.0)"
             echo "ndk=r27c"
             echo "arch=arm64-v8a (-march=armv8-a -mno-outline-atomics -static-libstdc++, no unguarded LSE)"
             echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > provenance.txt
-          sha256sum provenance.txt build/android.hardware.biometrics.face-service.sense hal/* permissions/* scripts/* > SHA256SUMS.txt
+          sha256sum provenance.txt build/android.hardware.biometrics.face-service.sense models/* hal/* permissions/* scripts/* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload artifact
@@ -94,5 +145,6 @@ jobs:
             provenance.txt
             SHA256SUMS.txt
             build/android.hardware.biometrics.face-service.sense
+            models/
             hal/
             permissions/
