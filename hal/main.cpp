@@ -80,6 +80,7 @@ public:
                          std::shared_ptr<ICancellationSignal>* out) override {
         *out = ndk::SharedRefBase::make<CancelSignal>(logic_);
         auto r = logic_->enroll(user_id_);
+        ALOGI("enroll user=%d outcome=%d id=%d msg=%s", user_id_, static_cast<int>(r.outcome), r.enrollment_id, r.message.c_str());
         if (cb_) {
             switch (r.outcome) {
                 case nport::face::SessionLogic::Outcome::OK:
@@ -102,6 +103,7 @@ public:
     ScopedAStatus authenticate(int64_t /*opId*/, std::shared_ptr<ICancellationSignal>* out) override {
         *out = ndk::SharedRefBase::make<CancelSignal>(logic_);
         auto r = logic_->authenticate(user_id_);
+        ALOGI("auth user=%d outcome=%d id=%d msg=%s", user_id_, static_cast<int>(r.outcome), r.enrollment_id, r.message.c_str());
         if (cb_) {
             switch (r.outcome) {
                 case nport::face::SessionLogic::Outcome::OK: {

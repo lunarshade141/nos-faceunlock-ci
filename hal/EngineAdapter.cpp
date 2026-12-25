@@ -1,9 +1,14 @@
 #include "EngineAdapter.h"
 #include "CameraCapture.h"
+#include <android/log.h>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/face.hpp>
 #include <unistd.h>
+
+#define ETAG "facehal_sense"
+#define ELOGI(...) __android_log_print(ANDROID_LOG_INFO, ETAG, __VA_ARGS__)
+#define ELOGE(...) __android_log_print(ANDROID_LOG_ERROR, ETAG, __VA_ARGS__)
 
 namespace nport::face {
 
@@ -21,20 +26,28 @@ EngineAdapter::~EngineAdapter() {
 bool EngineAdapter::loadOnDemand(const char* /*unused*/) {
     if (loaded_) return true;
     if (access(kDetectorModel, R_OK) != 0 || access(kRecognizerModel, R_OK) != 0) {
+        ELOGE("models missing/unreadable: det=%d rec=%d", access(kDetectorModel, R_OK), access(kRecognizerModel, R_OK));
         return false;
     }
     try {
         auto* p = new Impl();
-        p->detector = cv::FaceDetectorYN::create(kDetectorModel, "", cv::Size(320, 240), 0.7f, 0.3f, 5);
+        p->detector = cv::FaceDetectorYN::create(kDetectorModel, "", cv::Size(320, 240), 0.55f, 0.3f, 5);
         p->recognizer = cv::FaceRecognizerSF::create(kRecognizerModel, "");
         if (!p->detector || !p->recognizer) {
+            ELOGE("FaceDetectorYN/FaceRecognizerSF create returned null");
             delete p;
             return false;
         }
         impl_ = p;
         loaded_ = true;
+        ELOGI("models loaded OK (YuNet + SFace)");
         return true;
+    } catch (const std::exception& e) {
+        ELOGE("model load exception: %s", e.what());
+        unload();
+        return false;
     } catch (...) {
+        ELOGE("model load unknown exception");
         unload();
         return false;
     }
@@ -60,17 +73,35 @@ static bool extractEmbedding(cv::FaceDetectorYN& detector,
     cv::Mat rgb(frame.height, frame.width, CV_8UC3, const_cast<uint8_t*>(frame.rgb.data()));
     cv::Mat bgr;
     cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
-    detector.setInputSize(bgr.size());
+    double meanLuma = cv::mean(bgr)[0];
+    ELOGI("frame %dx%d meanB=%.1f", bgr.cols, bgr.rows, meanLuma);
 
-    cv::Mat faces;
-    detector.detect(bgr, faces);
-    if (faces.rows < 1) {
-        out_err = "no face detected";
+    // Front camera sensors on many devices (incl. onclite) are rotated 90/270 deg.
+    // Try 270 -> 90 -> 0 -> 180 so upright portrait faces are detected reliably.
+    const int rots[] = {cv::ROTATE_90_COUNTERCLOCKWISE, cv::ROTATE_90_CLOCKWISE, -1, cv::ROTATE_180};
+    cv::Mat bestBgr, faces;
+    int foundRot = -99;
+    for (int r : rots) {
+        cv::Mat cand;
+        if (r < 0) cand = bgr;
+        else cv::rotate(bgr, cand, r);
+        detector.setInputSize(cand.size());
+        detector.detect(cand, faces);
+        if (faces.rows >= 1) {
+            bestBgr = cand;
+            foundRot = r;
+            break;
+        }
+    }
+    if (bestBgr.empty() || faces.rows < 1) {
+        out_err = "no face detected (tried 4 orientations)";
+        ELOGE("%s", out_err.c_str());
         return false;
     }
+    ELOGI("face detected rot=%d rows=%d score=%.3f", foundRot, faces.rows, faces.at<float>(0, 14));
 
     cv::Mat aligned, feat;
-    recognizer.alignCrop(bgr, faces.row(0), aligned);
+    recognizer.alignCrop(bestBgr, faces.row(0), aligned);
     recognizer.feature(aligned, feat);
     if (feat.empty() || feat.type() != CV_32F) {
         out_err = "failed to compute face embedding";
