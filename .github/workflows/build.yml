@@ -47,7 +47,7 @@ jobs:
           I2=/tmp/hw_if/biometrics/common/aidl/aidl_api/android.hardware.biometrics.common/4
           I3=/tmp/hw_if/common/aidl/aidl_api/android.hardware.common/2
           I4=/tmp/hw_if/keymaster/aidl/aidl_api/android.hardware.keymaster/4
-          "$AIDL_BIN" --lang=ndk --structured --stability=vintf \
+          "$AIDL_BIN" --lang=ndk --structured --stability=vintf --min_sdk_version=34 \
             -I "$I1" -I "$I2" -I "$I3" -I "$I4" \
             -h gen/include -o gen/src \
             $(find "$I1" "$I2" "$I3" "$I4" -name '*.aidl' | sort)
