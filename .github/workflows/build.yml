@@ -28,7 +28,7 @@ jobs:
           unzip -q /tmp/bt.zip -d /tmp/bt
           echo "AIDL_BIN=$(find /tmp/bt -name aidl -type f | head -n 1)" >> "$GITHUB_ENV"
 
-      - name: Fetch pure AOSP biometric AIDL definitions (V4)
+      - name: Fetch pure AOSP biometric AIDL definitions (V3)
         run: |
           git clone --depth=1 --branch android-15.0.0_r1 --filter=blob:none --sparse \
             https://android.googlesource.com/platform/hardware/interfaces /tmp/hw_if
@@ -62,8 +62,9 @@ jobs:
             -march=armv8-a -mno-outline-atomics -static-libstdc++ \
             -I hal -I gen/include \
             hal/main.cpp hal/SessionLogic.cpp hal/EngineAdapter.cpp \
+            hal/CameraCapture.cpp hal/TemplateStore.cpp \
             $(find gen/src -name '*.cpp' | sort) \
-            -lbinder_ndk -llog -ldl -pie \
+            -lbinder_ndk -lcamera2ndk -lmediandk -llog -ldl -pie \
             -o "$OUT"
           test -x "$OUT"
           if aarch64-linux-gnu-readelf -d "$OUT" | grep -q 'libc++_shared.so'; then
@@ -79,7 +80,7 @@ jobs:
             echo "aosp_hardware_interfaces_branch=android-15.0.0_r1"
             echo "aosp_hardware_interfaces_commit=$HW_IF_SHA"
             echo "ndk=r27c"
-            echo "arch=arm64-v8a (-march=armv8-a -mno-outline-atomics, no LSE)"
+            echo "arch=arm64-v8a (-march=armv8-a -mno-outline-atomics -static-libstdc++, no unguarded LSE)"
             echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > provenance.txt
           sha256sum provenance.txt build/android.hardware.biometrics.face-service.sense hal/* permissions/* scripts/* > SHA256SUMS.txt
