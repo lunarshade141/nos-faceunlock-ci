@@ -2,8 +2,11 @@
 #include "SessionLogic.h"
 #include <android/log.h>
 #include <aidl/android/hardware/biometrics/face/AcquiredInfo.h>
+#include <aidl/android/hardware/biometrics/face/BaseFrame.h>
 #include <aidl/android/hardware/biometrics/face/BnFace.h>
 #include <aidl/android/hardware/biometrics/face/BnSession.h>
+#include <aidl/android/hardware/biometrics/face/EnrollmentFrame.h>
+#include <aidl/android/hardware/biometrics/face/EnrollmentStage.h>
 #include <aidl/android/hardware/biometrics/face/EnrollmentType.h>
 #include <aidl/android/hardware/biometrics/face/Error.h>
 #include <aidl/android/hardware/biometrics/face/FaceSensorType.h>
@@ -27,8 +30,11 @@ using aidl::android::hardware::biometrics::common::ICancellationSignal;
 using aidl::android::hardware::biometrics::common::OperationContext;
 using aidl::android::hardware::biometrics::common::SensorStrength;
 using aidl::android::hardware::biometrics::face::AcquiredInfo;
+using aidl::android::hardware::biometrics::face::BaseFrame;
 using aidl::android::hardware::biometrics::face::BnFace;
 using aidl::android::hardware::biometrics::face::BnSession;
+using aidl::android::hardware::biometrics::face::EnrollmentFrame;
+using aidl::android::hardware::biometrics::face::EnrollmentStage;
 using aidl::android::hardware::biometrics::face::EnrollmentStageConfig;
 using aidl::android::hardware::biometrics::face::EnrollmentType;
 using aidl::android::hardware::biometrics::face::Error;
@@ -86,7 +92,16 @@ public:
         auto on_step = [this, &last_reported_remaining](int32_t acquired, int32_t remaining) {
             if (!cb_) return;
             if (acquired >= 0) {
-                cb_->onAcquired(static_cast<AcquiredInfo>(acquired), 0);
+                EnrollmentFrame ef{};
+                ef.cell = std::nullopt;
+                ef.stage = (remaining >= 0) ? EnrollmentStage::HOLD_STILL_IN_CENTER : EnrollmentStage::WAITING_FOR_CENTERING;
+                ef.data.acquiredInfo = static_cast<AcquiredInfo>(acquired);
+                ef.data.vendorCode = 0;
+                ef.data.pan = 0.0f;
+                ef.data.tilt = 0.0f;
+                ef.data.distance = 0.0f;
+                ef.data.isCancellable = false;
+                cb_->onEnrollmentFrame(ef);
             }
             if (remaining > 0) {
                 last_reported_remaining = remaining;
