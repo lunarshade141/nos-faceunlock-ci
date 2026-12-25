@@ -5,8 +5,8 @@
 namespace nport::face {
 
 void SessionLogic::cancel() {
+    // Only set the atomic flag; never unload engine_ without holding mu_ (race/UAF).
     canceled_.store(true);
-    engine_.unload();
 }
 
 SessionLogic::CallResult SessionLogic::generateChallenge(int64_t& out_challenge) {
@@ -26,7 +26,6 @@ SessionLogic::CallResult SessionLogic::enroll(int32_t user_id) {
     }
     auto start = std::chrono::steady_clock::now();
     EngineResult r = engine_.enroll(user_id, &canceled_);
-    engine_.unload();
     if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
     if (std::chrono::steady_clock::now() - start > kAuthTimeout) {
         return {Outcome::ERROR_TIMEOUT, -1, 0, "enroll timeout"};
@@ -55,7 +54,6 @@ SessionLogic::CallResult SessionLogic::authenticate(int32_t user_id) {
     }
     auto start = std::chrono::steady_clock::now();
     EngineResult r = engine_.authenticate(user_id, &canceled_);
-    engine_.unload();
     if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
     if (std::chrono::steady_clock::now() - start > kAuthTimeout) {
         return {Outcome::ERROR_TIMEOUT, -1, 0, "auth timeout"};
@@ -93,6 +91,9 @@ void SessionLogic::removeEnrollments(int32_t user_id, const std::vector<int32_t>
         engine_.remove(user_id, id);
     }
     enrollments_ = engine_.enumerate(user_id);
+    if (enrollments_.empty()) {
+        engine_.unload();
+    }
 }
 
 void SessionLogic::resetLockout() {
@@ -105,7 +106,8 @@ void SessionLogic::resetLockout() {
 void SessionLogic::close() {
     canceled_.store(true);
     std::lock_guard<std::mutex> lock(mu_);
-    engine_.unload();
+    // Models stay cached in memory to avoid 500ms reload + page faults on wake;
+    // removeEnrollments() unloads them immediately when the last template is deleted.
 }
 
 }  // namespace nport::face

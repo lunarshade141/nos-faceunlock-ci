@@ -76,18 +76,27 @@ static bool extractEmbedding(cv::FaceDetectorYN& detector,
     double meanLuma = cv::mean(bgr)[0];
     ELOGI("frame %dx%d meanB=%.1f", bgr.cols, bgr.rows, meanLuma);
 
-    // Front camera sensors on many devices (incl. onclite) are rotated 90/270 deg.
-    // Try 270 -> 90 -> 0 -> 180 so upright portrait faces are detected reliably.
+    // Front camera sensors on many devices (incl. onclite) are rotated 270 deg (ROTATE_90_COUNTERCLOCKWISE).
+    // Downscale 2x for YuNet (~4x faster on Cortex-A53), then rescale bbox+landmarks for full-res SFace alignCrop.
     const int rots[] = {cv::ROTATE_90_COUNTERCLOCKWISE, cv::ROTATE_90_CLOCKWISE, -1, cv::ROTATE_180};
+    constexpr float kDetScale = 0.5f;
+    constexpr float kInvScale = 1.0f / kDetScale;
     cv::Mat bestBgr, faces;
     int foundRot = -99;
     for (int r : rots) {
         cv::Mat cand;
         if (r < 0) cand = bgr;
         else cv::rotate(bgr, cand, r);
-        detector.setInputSize(cand.size());
-        detector.detect(cand, faces);
+        cv::Mat small;
+        cv::resize(cand, small, cv::Size(), kDetScale, kDetScale, cv::INTER_LINEAR);
+        detector.setInputSize(small.size());
+        detector.detect(small, faces);
         if (faces.rows >= 1) {
+            for (int row = 0; row < faces.rows; ++row) {
+                for (int col = 0; col < 14; ++col) {
+                    faces.at<float>(row, col) *= kInvScale;
+                }
+            }
             bestBgr = cand;
             foundRot = r;
             break;
@@ -166,6 +175,7 @@ EngineResult EngineAdapter::authenticate(int32_t user_id, const std::atomic<bool
         }
     }
     bool matched = (best_id >= 0 && best_score >= kCosineThreshold);
+    ELOGI("auth score=%.3f thresh=%.3f matched=%d", best_score, kCosineThreshold, matched ? 1 : 0);
     return {true, matched, matched ? best_id : -1, best_score, matched ? "" : "below threshold"};
 }
 
