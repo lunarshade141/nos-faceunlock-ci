@@ -17,7 +17,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build binutils-aarch64-linux-gnu curl unzip git
+          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu curl unzip git
 
       - name: Install Android NDK r27c and build-tools (aidl)
         run: |
@@ -32,19 +32,41 @@ jobs:
         run: |
           git clone --depth=1 --branch android-15.0.0_r1 --filter=blob:none --sparse \
             https://android.googlesource.com/platform/hardware/interfaces /tmp/hw_if
-          git -C /tmp/hw_if sparse-checkout set biometrics/face/aidl biometrics/common/aidl keymaster/aidl
+          git -C /tmp/hw_if sparse-checkout set \
+            biometrics/face/aidl \
+            biometrics/common/aidl \
+            common/aidl \
+            keymaster/aidl
           HW_SHA="$(git -C /tmp/hw_if rev-parse HEAD)"
           echo "HW_IF_SHA=$HW_SHA" >> "$GITHUB_ENV"
-          find /tmp/hw_if/biometrics/face/aidl/aidl_api/android.hardware.biometrics.face/4 -name '*.aidl' | sort | head -n 30
 
-      - name: Compile EngineAdapter (ARMv8.0 strict, no LSE)
+      - name: Generate NDK C++ AIDL stubs (V4)
+        run: |
+          mkdir -p gen/include gen/src
+          I1=/tmp/hw_if/biometrics/face/aidl/aidl_api/android.hardware.biometrics.face/4
+          I2=/tmp/hw_if/biometrics/common/aidl/aidl_api/android.hardware.biometrics.common/4
+          I3=/tmp/hw_if/common/aidl/aidl_api/android.hardware.common/2
+          I4=/tmp/hw_if/keymaster/aidl/aidl_api/android.hardware.keymaster/4
+          "$AIDL_BIN" --lang=ndk --structured --stability=vintf \
+            -I "$I1" -I "$I2" -I "$I3" -I "$I4" \
+            -h gen/include -o gen/src \
+            $(find "$I1" "$I2" "$I3" "$I4" -name '*.aidl' | sort)
+          echo "Generated $(find gen/src -name '*.cpp' | wc -l) AIDL C++ sources"
+
+      - name: Compile and link android.hardware.biometrics.face-service.sense (ARMv8.0, no LSE)
         run: |
           CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
           mkdir -p build
-          "$CXX" -std=c++20 -O2 -fPIC -Wall -Wextra \
+          OUT=build/android.hardware.biometrics.face-service.sense
+          "$CXX" -std=c++20 -O2 -Wall -Wextra \
             -march=armv8-a -mno-outline-atomics \
-            -c hal/EngineAdapter.cpp -o build/EngineAdapter.o
-          ./scripts/check_elf.sh build/EngineAdapter.o
+            -I hal -I gen/include \
+            hal/main.cpp hal/SessionLogic.cpp hal/EngineAdapter.cpp \
+            $(find gen/src -name '*.cpp' | sort) \
+            -lbinder_ndk -llog -ldl -pie \
+            -o "$OUT"
+          test -x "$OUT"
+          ./scripts/check_elf.sh "$OUT"
 
       - name: Record source provenance and SHA256SUMS
         run: |
@@ -57,7 +79,7 @@ jobs:
             echo "arch=arm64-v8a (-march=armv8-a -mno-outline-atomics, no LSE)"
             echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > provenance.txt
-          sha256sum provenance.txt build/EngineAdapter.o hal/* permissions/* scripts/* > SHA256SUMS.txt
+          sha256sum provenance.txt build/android.hardware.biometrics.face-service.sense hal/* permissions/* scripts/* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload artifact
@@ -67,6 +89,6 @@ jobs:
           path: |
             provenance.txt
             SHA256SUMS.txt
-            build/
+            build/android.hardware.biometrics.face-service.sense
             hal/
             permissions/
