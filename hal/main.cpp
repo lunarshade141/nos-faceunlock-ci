@@ -1,6 +1,5 @@
 #include "PlatformBinder.h"
 #include "SessionLogic.h"
-#include <android/binder_process.h>
 #include <android/log.h>
 #include <aidl/android/hardware/biometrics/face/BnFace.h>
 #include <aidl/android/hardware/biometrics/face/BnSession.h>
@@ -236,8 +235,8 @@ public:
 }  // namespace
 
 int main() {
-    ABinderProcess_setThreadPoolMaxThreadCount(2);
-    ABinderProcess_startThreadPool();
+    nport::face::platformSetThreadPoolMaxThreadCount(2);
+    nport::face::platformStartThreadPool();
 
     auto service = ndk::SharedRefBase::make<SenseFace>();
     ndk::SpAIBinder binder = service->asBinder();
@@ -250,6 +249,6 @@ int main() {
         return 1;
     }
     ALOGI("Registered %s (SensorStrength::WEAK)", instance.c_str());
-    ABinderProcess_joinThreadPool();
+    nport::face::platformJoinThreadPool();
     return 0;
 }

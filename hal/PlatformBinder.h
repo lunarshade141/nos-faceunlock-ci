@@ -27,4 +27,34 @@ inline void platformMarkVintfStability(AIBinder* binder) {
     if (fn) fn(binder);
 }
 
+inline bool platformSetThreadPoolMaxThreadCount(uint32_t num_threads) {
+    using Fn = bool (*)(uint32_t);
+    static Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "ABinderProcess_setThreadPoolMaxThreadCount"));
+    if (!fn) {
+        void* h = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
+        if (h) fn = reinterpret_cast<Fn>(dlsym(h, "ABinderProcess_setThreadPoolMaxThreadCount"));
+    }
+    return fn ? fn(num_threads) : false;
+}
+
+inline void platformStartThreadPool() {
+    using Fn = void (*)();
+    static Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "ABinderProcess_startThreadPool"));
+    if (!fn) {
+        void* h = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
+        if (h) fn = reinterpret_cast<Fn>(dlsym(h, "ABinderProcess_startThreadPool"));
+    }
+    if (fn) fn();
+}
+
+inline void platformJoinThreadPool() {
+    using Fn = void (*)();
+    static Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "ABinderProcess_joinThreadPool"));
+    if (!fn) {
+        void* h = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
+        if (h) fn = reinterpret_cast<Fn>(dlsym(h, "ABinderProcess_joinThreadPool"));
+    }
+    if (fn) fn();
+}
+
 }  // namespace nport::face
