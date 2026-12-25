@@ -1,6 +1,7 @@
 #include "PlatformBinder.h"
 #include "SessionLogic.h"
 #include <android/log.h>
+#include <aidl/android/hardware/biometrics/face/AcquiredInfo.h>
 #include <aidl/android/hardware/biometrics/face/BnFace.h>
 #include <aidl/android/hardware/biometrics/face/BnSession.h>
 #include <aidl/android/hardware/biometrics/face/EnrollmentType.h>
@@ -25,6 +26,7 @@ using aidl::android::hardware::biometrics::common::CommonProps;
 using aidl::android::hardware::biometrics::common::ICancellationSignal;
 using aidl::android::hardware::biometrics::common::OperationContext;
 using aidl::android::hardware::biometrics::common::SensorStrength;
+using aidl::android::hardware::biometrics::face::AcquiredInfo;
 using aidl::android::hardware::biometrics::face::BnFace;
 using aidl::android::hardware::biometrics::face::BnSession;
 using aidl::android::hardware::biometrics::face::EnrollmentStageConfig;
@@ -76,10 +78,22 @@ public:
 
     ScopedAStatus enroll(const HardwareAuthToken& /*hat*/, EnrollmentType /*type*/,
                          const std::vector<Feature>& /*features*/,
-                         const std::optional<NativeHandle>& /*preview*/,
+                         const std::optional<NativeHandle>& preview,
                          std::shared_ptr<ICancellationSignal>* out) override {
         *out = ndk::SharedRefBase::make<CancelSignal>(logic_);
-        auto r = logic_->enroll(user_id_);
+        ALOGI("enroll start user=%d preview_present=%d", user_id_, preview.has_value() ? 1 : 0);
+        int32_t last_reported_remaining = -1;
+        auto on_step = [this, &last_reported_remaining](int32_t acquired, int32_t remaining) {
+            if (!cb_) return;
+            if (acquired >= 0) {
+                cb_->onAcquired(static_cast<AcquiredInfo>(acquired), 0);
+            }
+            if (remaining > 0) {
+                last_reported_remaining = remaining;
+                cb_->onEnrollmentProgress(1, remaining);
+            }
+        };
+        auto r = logic_->enroll(user_id_, on_step);
         ALOGI("enroll user=%d outcome=%d id=%d msg=%s", user_id_, static_cast<int>(r.outcome), r.enrollment_id, r.message.c_str());
         if (cb_) {
             switch (r.outcome) {

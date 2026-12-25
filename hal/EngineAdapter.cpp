@@ -1,6 +1,7 @@
 #include "EngineAdapter.h"
 #include "CameraCapture.h"
 #include <android/log.h>
+#include <cmath>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/face.hpp>
@@ -61,11 +62,25 @@ void EngineAdapter::unload() {
     loaded_ = false;
 }
 
+// AOSP AcquiredInfo constants (match hardware/interfaces/biometrics/face/AcquiredInfo.aidl)
+static constexpr int32_t kAcqGood = 1;
+static constexpr int32_t kAcqTooBright = 3;
+static constexpr int32_t kAcqTooDark = 4;
+static constexpr int32_t kAcqTooClose = 5;
+static constexpr int32_t kAcqTooFar = 6;
+static constexpr int32_t kAcqTooHigh = 7;
+static constexpr int32_t kAcqTooLow = 8;
+static constexpr int32_t kAcqTooRight = 9;
+static constexpr int32_t kAcqTooLeft = 10;
+static constexpr int32_t kAcqNotDetected = 12;
+
 static bool extractEmbedding(cv::FaceDetectorYN& detector,
                              cv::FaceRecognizerSF& recognizer,
                              const CapturedFrame& frame,
                              std::vector<float>& out_emb,
+                             int32_t& out_guidance,
                              std::string& out_err) {
+    out_guidance = kAcqNotDetected;
     if (!frame.ok || frame.rgb.empty() || frame.width <= 0 || frame.height <= 0) {
         out_err = frame.error.empty() ? "invalid camera frame" : frame.error;
         return false;
@@ -75,6 +90,17 @@ static bool extractEmbedding(cv::FaceDetectorYN& detector,
     cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
     double meanLuma = cv::mean(bgr)[0];
     ELOGI("frame %dx%d meanB=%.1f", bgr.cols, bgr.rows, meanLuma);
+
+    if (meanLuma < 35.0) {
+        out_guidance = kAcqTooDark;
+        out_err = "too dark";
+        return false;
+    }
+    if (meanLuma > 240.0) {
+        out_guidance = kAcqTooBright;
+        out_err = "too bright";
+        return false;
+    }
 
     // Front camera sensors on many devices (incl. onclite) are rotated 270 deg (ROTATE_90_COUNTERCLOCKWISE).
     // Downscale 2x for YuNet (~4x faster on Cortex-A53), then rescale bbox+landmarks for full-res SFace alignCrop.
@@ -103,11 +129,31 @@ static bool extractEmbedding(cv::FaceDetectorYN& detector,
         }
     }
     if (bestBgr.empty() || faces.rows < 1) {
+        out_guidance = kAcqNotDetected;
         out_err = "no face detected (tried 4 orientations)";
         ELOGE("%s", out_err.c_str());
         return false;
     }
-    ELOGI("face detected rot=%d rows=%d score=%.3f", foundRot, faces.rows, faces.at<float>(0, 14));
+    float bx = faces.at<float>(0, 0);
+    float by = faces.at<float>(0, 1);
+    float bw = faces.at<float>(0, 2);
+    float bh = faces.at<float>(0, 3);
+    float fw = static_cast<float>(bestBgr.cols);
+    float fh = static_cast<float>(bestBgr.rows);
+    float cx = (bx + bw * 0.5f) / fw;
+    float cy = (by + bh * 0.5f) / fh;
+    float areaRatio = (bw * bh) / (fw * fh);
+    ELOGI("face detected rot=%d rows=%d score=%.3f cx=%.2f cy=%.2f area=%.2f",
+          foundRot, faces.rows, faces.at<float>(0, 14), cx, cy, areaRatio);
+
+    // Alignment guidance for enrollment UX (auth accepts any reasonable framing)
+    if (areaRatio < 0.05f) out_guidance = kAcqTooFar;
+    else if (areaRatio > 0.65f) out_guidance = kAcqTooClose;
+    else if (cx < 0.25f) out_guidance = kAcqTooLeft;
+    else if (cx > 0.75f) out_guidance = kAcqTooRight;
+    else if (cy < 0.22f) out_guidance = kAcqTooHigh;
+    else if (cy > 0.78f) out_guidance = kAcqTooLow;
+    else out_guidance = kAcqGood;
 
     cv::Mat aligned, feat;
     recognizer.alignCrop(bestBgr, faces.row(0), aligned);
@@ -121,24 +167,78 @@ static bool extractEmbedding(cv::FaceDetectorYN& detector,
     return !out_emb.empty();
 }
 
-EngineResult EngineAdapter::enroll(int32_t user_id, const std::atomic<bool>* canceled) {
+EngineResult EngineAdapter::enroll(int32_t user_id,
+                                   const std::atomic<bool>* canceled,
+                                   const EnrollStepCallback& on_step) {
     if (!loaded_ || !impl_) return {false, false, -1, -1.0f, "face engine models not loaded"};
-    CapturedFrame frame = CameraCapture::captureFrontFrame(640, 480, 2500, canceled);
-    if (!frame.ok) return {false, false, -1, -1.0f, frame.error};
 
-    std::vector<float> emb;
-    std::string err;
-    try {
-        if (!extractEmbedding(*impl_->detector, *impl_->recognizer, frame, emb, err)) {
-            return {false, false, -1, -1.0f, err};
+    constexpr int kTargetSamples = 3;
+    constexpr int kMaxAttempts = 12;
+    std::vector<float> sum_emb;
+    int good_samples = 0;
+    std::string last_err = "no face detected";
+
+    for (int attempt = 0; attempt < kMaxAttempts && good_samples < kTargetSamples; ++attempt) {
+        if (canceled && canceled->load()) return {false, false, -1, -1.0f, "canceled"};
+
+        CapturedFrame frame = CameraCapture::captureFrontFrame(640, 480, 2000, canceled);
+        if (!frame.ok) {
+            last_err = frame.error;
+            if (canceled && canceled->load()) return {false, false, -1, -1.0f, "canceled"};
+            if (on_step) on_step(kAcqNotDetected, -1);
+            continue;
         }
-    } catch (...) {
-        return {false, false, -1, -1.0f, "inference exception during enroll"};
+
+        std::vector<float> emb;
+        int32_t guidance = kAcqNotDetected;
+        std::string err;
+        try {
+            if (!extractEmbedding(*impl_->detector, *impl_->recognizer, frame, emb, guidance, err)) {
+                last_err = err;
+                if (on_step) on_step(guidance, -1);
+                usleep(250000);
+                continue;
+            }
+        } catch (...) {
+            return {false, false, -1, -1.0f, "inference exception during enroll"};
+        }
+
+        // For enrollment, require reasonably centered/sized face when possible (allow fallback on later attempts)
+        if (guidance != kAcqGood && attempt < kMaxAttempts - 3) {
+            if (on_step) on_step(guidance, -1);
+            usleep(250000);
+            continue;
+        }
+
+        if (sum_emb.empty()) sum_emb.assign(emb.size(), 0.0f);
+        if (sum_emb.size() == emb.size()) {
+            for (size_t i = 0; i < emb.size(); ++i) sum_emb[i] += emb[i];
+        }
+        good_samples++;
+        int32_t remaining = kTargetSamples - good_samples;
+        ELOGI("enroll sample %d/%d remaining=%d guidance=%d", good_samples, kTargetSamples, remaining, guidance);
+        if (on_step) on_step(kAcqGood, remaining);
+        if (remaining > 0) usleep(350000);
+    }
+
+    if (good_samples <= 0 || sum_emb.empty()) {
+        return {false, false, -1, -1.0f, last_err};
+    }
+
+    // Average and L2-normalize the multi-sample embedding for stronger auth stability
+    double norm_sq = 0.0;
+    for (float& v : sum_emb) {
+        v /= static_cast<float>(good_samples);
+        norm_sq += static_cast<double>(v) * static_cast<double>(v);
+    }
+    double norm = std::sqrt(norm_sq);
+    if (norm > 1e-6) {
+        for (float& v : sum_emb) v = static_cast<float>(v / norm);
     }
 
     FaceTemplate tpl;
     tpl.enrollment_id = 1;  // maxEnrollmentsPerUser = 1
-    tpl.embedding = std::move(emb);
+    tpl.embedding = std::move(sum_emb);
     if (!store_.save(user_id, tpl)) {
         return {false, false, -1, -1.0f, "failed to save embedding template"};
     }
@@ -156,9 +256,10 @@ EngineResult EngineAdapter::authenticate(int32_t user_id, const std::atomic<bool
     if (!frame.ok) return {false, false, -1, -1.0f, frame.error};
 
     std::vector<float> emb;
+    int32_t guidance = kAcqNotDetected;
     std::string err;
     try {
-        if (!extractEmbedding(*impl_->detector, *impl_->recognizer, frame, emb, err)) {
+        if (!extractEmbedding(*impl_->detector, *impl_->recognizer, frame, emb, guidance, err)) {
             return {true, false, -1, -1.0f, err};
         }
     } catch (...) {

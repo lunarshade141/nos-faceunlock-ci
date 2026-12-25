@@ -17,7 +17,7 @@ SessionLogic::CallResult SessionLogic::generateChallenge(int64_t& out_challenge)
     return {Outcome::OK, -1, 0, {}};
 }
 
-SessionLogic::CallResult SessionLogic::enroll(int32_t user_id) {
+SessionLogic::CallResult SessionLogic::enroll(int32_t user_id, const EnrollStepCallback& on_step) {
     canceled_.store(false);
     std::lock_guard<std::mutex> lock(mu_);
     if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
@@ -25,9 +25,9 @@ SessionLogic::CallResult SessionLogic::enroll(int32_t user_id) {
         return {Outcome::ERROR_UNABLE_TO_PROCESS, -1, 0, "face models not installed"};
     }
     auto start = std::chrono::steady_clock::now();
-    EngineResult r = engine_.enroll(user_id, &canceled_);
+    EngineResult r = engine_.enroll(user_id, &canceled_, on_step);
     if (canceled_.load()) return {Outcome::ERROR_CANCELED, -1, 0, "canceled"};
-    if (std::chrono::steady_clock::now() - start > kAuthTimeout) {
+    if (std::chrono::steady_clock::now() - start > kEnrollTimeout) {
         return {Outcome::ERROR_TIMEOUT, -1, 0, "enroll timeout"};
     }
     if (!r.ok || r.enrollment_id < 0) {

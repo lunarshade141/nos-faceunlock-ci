@@ -20,6 +20,7 @@ public:
     static constexpr int32_t kMaxPermAttempts = 20;
     static constexpr auto kTempLockoutDuration = std::chrono::seconds(30);
     static constexpr auto kAuthTimeout = std::chrono::seconds(5);
+    static constexpr auto kEnrollTimeout = std::chrono::seconds(15);
     static constexpr const char* kDefaultEngineLib = "/system_ext/lib64/libMegviiUnlock.so";
 
     enum class Outcome {
@@ -41,7 +42,7 @@ public:
 
     void cancel();
     CallResult generateChallenge(int64_t& out_challenge);
-    CallResult enroll(int32_t user_id);
+    CallResult enroll(int32_t user_id, const EnrollStepCallback& on_step = nullptr);
     CallResult authenticate(int32_t user_id);
     std::vector<int32_t> enumerateEnrollments(int32_t user_id);
     void removeEnrollments(int32_t user_id, const std::vector<int32_t>& ids);
