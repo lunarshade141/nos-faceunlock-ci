@@ -59,13 +59,16 @@ jobs:
           mkdir -p build
           OUT=build/android.hardware.biometrics.face-service.sense
           "$CXX" -std=c++20 -O2 -Wall -Wextra \
-            -march=armv8-a -mno-outline-atomics \
+            -march=armv8-a -mno-outline-atomics -static-libstdc++ \
             -I hal -I gen/include \
             hal/main.cpp hal/SessionLogic.cpp hal/EngineAdapter.cpp \
             $(find gen/src -name '*.cpp' | sort) \
             -lbinder_ndk -llog -ldl -pie \
             -o "$OUT"
           test -x "$OUT"
+          if aarch64-linux-gnu-readelf -d "$OUT" | grep -q 'libc++_shared.so'; then
+            echo "FAIL: unexpected libc++_shared.so dependency"; exit 1
+          fi
           ./scripts/check_elf.sh "$OUT"
 
       - name: Record source provenance and SHA256SUMS
